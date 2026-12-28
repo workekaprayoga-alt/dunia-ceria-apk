@@ -1,0 +1,40 @@
+name: Terbitkan APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['dist/**']
+permissions:
+  contents: write
+concurrency: rilis-android
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Periksa tanda tangan dan berkas
+        run: |
+          set -euo pipefail
+          jq -r .payload dist/release.json | base64 -d > /tmp/info.json
+          jq -r .signature dist/release.json | base64 -d > /tmp/signature
+          openssl dgst -sha256 -verify public.pem -signature /tmp/signature /tmp/info.json
+          cat dist/part[0-9][0-9] > DuniaCeria.apk
+          sha=$(jq -er .sha256 /tmp/info.json)
+          echo "$sha  DuniaCeria.apk" | sha256sum --check -
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs DuniaCeria.apk > /tmp/certificate
+          grep -F 'certificate SHA-256 digest: e9e649a8715e96571526e5bd85e861400018815397ce257dece9f92eac7201ac' /tmp/certificate
+      - name: Rilis dan uji unduhan publik
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=build-$(jq -er .code /tmp/info.json)
+          version=$(jq -er .version /tmp/info.json)
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" DuniaCeria.apk --target "$GITHUB_SHA" --title "Dunia Ceria $version" --notes "$(jq -er .notes /tmp/info.json)"
+          fi
+          curl -fsSL --retry 4 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/DuniaCeria.apk" -o /tmp/download.apk
+          cmp DuniaCeria.apk /tmp/download.apk
